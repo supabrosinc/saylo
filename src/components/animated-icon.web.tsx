@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import Animated, { Keyframe, Easing } from 'react-native-reanimated';
 
 import classes from './animated-icon.module.css';
+import { SayloLogo } from './saylo-logo';
 const DURATION = 300;
 
 export function AnimatedSplashOverlay() {
@@ -66,7 +67,7 @@ export function AnimatedIcon() {
       </Animated.View>
 
       <Animated.View style={styles.imageContainer} entering={logoKeyframe.duration(DURATION)}>
-        <Image style={styles.image} source={require('@/assets/images/expo-logo.png')} />
+        <SayloLogo size={110} />
       </Animated.View>
     </View>
   );
@@ -97,8 +98,9 @@ const styles = StyleSheet.create({
   },
   image: {
     position: 'absolute',
-    width: 76,
-    height: 71,
+    width: 80,
+    height: 80,
+    borderRadius: 16,
   },
   background: {
     width: 128,

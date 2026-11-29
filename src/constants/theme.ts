@@ -28,28 +28,69 @@ export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
 
 export const Fonts = Platform.select({
   ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
-    sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
+    sans: 'PlusJakartaSans_400Regular',
+    medium: 'PlusJakartaSans_500Medium',
+    semiBold: 'PlusJakartaSans_600SemiBold',
+    bold: 'PlusJakartaSans_700Bold',
+    extraBold: 'PlusJakartaSans_800ExtraBold',
     serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
-    rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
+    rounded: 'PlusJakartaSans_600SemiBold',
     mono: 'ui-monospace',
   },
   default: {
-    sans: 'normal',
+    sans: 'PlusJakartaSans_400Regular',
+    medium: 'PlusJakartaSans_500Medium',
+    semiBold: 'PlusJakartaSans_600SemiBold',
+    bold: 'PlusJakartaSans_700Bold',
+    extraBold: 'PlusJakartaSans_800ExtraBold',
     serif: 'serif',
-    rounded: 'normal',
+    rounded: 'PlusJakartaSans_600SemiBold',
     mono: 'monospace',
   },
   web: {
     sans: 'var(--font-display)',
+    medium: 'var(--font-display)',
+    semiBold: 'var(--font-display)',
+    bold: 'var(--font-display)',
+    extraBold: 'var(--font-display)',
     serif: 'var(--font-serif)',
     rounded: 'var(--font-rounded)',
     mono: 'var(--font-mono)',
   },
 });
+
+export const Typography = {
+  /** Logo/app name: Plus Jakarta Sans Bold */
+  logo: {
+    fontFamily: Fonts?.bold,
+    fontWeight: '700' as const,
+  },
+  /** Large headings: Bold */
+  largeHeading: {
+    fontFamily: Fonts?.bold,
+    fontWeight: '700' as const,
+  },
+  /** Chat names: SemiBold */
+  chatName: {
+    fontFamily: Fonts?.semiBold,
+    fontWeight: '600' as const,
+  },
+  /** Buttons: SemiBold */
+  button: {
+    fontFamily: Fonts?.semiBold,
+    fontWeight: '600' as const,
+  },
+  /** Messages: Regular */
+  message: {
+    fontFamily: Fonts?.sans,
+    fontWeight: '400' as const,
+  },
+  /** Timestamps: Medium */
+  timestamp: {
+    fontFamily: Fonts?.medium,
+    fontWeight: '500' as const,
+  },
+} as const;
 
 export const Spacing = {
   half: 2,
@@ -63,3 +104,4 @@ export const Spacing = {
 
 export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
 export const MaxContentWidth = 800;
+

@@ -1,0 +1,45 @@
+name: Deploy Supabase Migrations & Edge Functions
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'supabase/**'
+      - '.github/workflows/deploy-supabase.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link Supabase project
+        run: supabase link --project-ref "$SUPABASE_PROJECT_REF"
+
+      - name: Push database migrations
+        run: supabase db push --yes
+
+      - name: Deploy Edge Functions
+        run: |
+          supabase functions deploy register-email-otp-send --use-api --no-verify-jwt
+          supabase functions deploy register-email-otp-verify --use-api --no-verify-jwt
+          supabase functions deploy send-message --use-api
+          supabase functions deploy create-chat --use-api
+          supabase functions deploy create-story --use-api
+          supabase functions deploy call-alloc --use-api
+          supabase functions deploy call-respond --use-api
+          supabase functions deploy paystack-checkout --use-api

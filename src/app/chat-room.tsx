@@ -29,7 +29,9 @@ import { supabase } from '@/lib/supabase';
 import { ProfileRow } from '@/types/database.types';
 import {
   fetchConversationMessages,
+  fetchRegisteredProfiles,
   sendChatMessage,
+  updateChatMessage,
   deleteChatMessage,
   subscribeToChatMessages,
   subscribeToChatPresence,
@@ -40,6 +42,14 @@ import {
   isValidUuid,
   FormattedMessage,
 } from '@/services/supabase-service';
+import {
+  isVoiceNoteRecordingSupported,
+  startVoiceNoteRecording,
+  cancelVoiceNoteRecording,
+  stopAndUploadVoiceNote,
+  isAudioMediaUrl,
+} from '@/services/voice-note-service';
+import { AudioMessageBubble } from '@/components/audio-message-bubble';
 import {
   formatChatDateSeparator,
   formatMessageBubbleTime,
@@ -140,6 +150,15 @@ export default function ChatRoomScreen() {
   const [reactions, setReactions] = useState<ReactionsMap>({});
   const [selectedMessage, setSelectedMessage] = useState<FormattedMessage | null>(null);
   const [replyingTo, setReplyingTo] = useState<FormattedMessage | null>(null);
+  const [editingMessage, setEditingMessage] = useState<FormattedMessage | null>(null);
+  const [editedIds, setEditedIds] = useState<Record<string, boolean>>({});
+  const [forwardingMessage, setForwardingMessage] = useState<FormattedMessage | null>(null);
+  const [forwardUsers, setForwardUsers] = useState<ProfileRow[]>([]);
+  const [loadingForwardUsers, setLoadingForwardUsers] = useState(false);
+  const [showInChatSearch, setShowInChatSearch] = useState(false);
+  const [inChatSearchQuery, setInChatSearchQuery] = useState('');
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
   const [viewingImageUrl, setViewingImageUrl] = useState<string | null>(null);
   const [isPartnerOnline, setIsPartnerOnline] = useState(false);
@@ -355,7 +374,11 @@ export default function ChatRoomScreen() {
       },
       (updatedMsg) => {
         setMessages((prev) =>
-          prev.map((m) => (m.id === updatedMsg.id ? { ...m, isRead: updatedMsg.isRead } : m))
+          prev.map((m) =>
+            m.id === updatedMsg.id
+              ? { ...m, isRead: updatedMsg.isRead, text: updatedMsg.text }
+              : m
+          )
         );
       }
     );
@@ -487,8 +510,41 @@ export default function ChatRoomScreen() {
     }
   };
 
+  // Voice note recording timer
+  useEffect(() => {
+    if (!isRecordingVoice) return;
+    const interval = setInterval(() => {
+      setRecordingSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [isRecordingVoice]);
+
+  // Cleanup active voice recording on unmount
+  useEffect(() => {
+    return () => {
+      cancelVoiceNoteRecording();
+    };
+  }, []);
+
   const handleSend = async () => {
     if (!inputText.trim()) return;
+
+    // If editing an existing message, update it in place
+    if (editingMessage && currentUserId) {
+      const updatedText = inputText.trim();
+      const targetId = editingMessage.id;
+      setEditingMessage(null);
+      setInputText('');
+      setMessages((prev) =>
+        prev.map((m) => (m.id === targetId ? { ...m, text: updatedText } : m))
+      );
+      setEditedIds((prev) => ({ ...prev, [targetId]: true }));
+      const ok = await updateChatMessage(targetId, currentUserId, updatedText);
+      if (!ok) {
+        showAlert('Edit Failed', 'Could not save message edit.');
+      }
+      return;
+    }
 
     let finalContent = inputText.trim();
     if (replyingTo) {
@@ -500,6 +556,79 @@ export default function ChatRoomScreen() {
     setInputText('');
     presenceControllerRef.current?.setTyping(false);
     await deliverMessage(finalContent);
+  };
+
+  const handleStartVoiceNote = async () => {
+    if (!isVoiceNoteRecordingSupported) {
+      showAlert('Voice Notes', 'Voice note recording is available on Web browsers (mobile audio module coming in dev build).');
+      return;
+    }
+    const started = await startVoiceNoteRecording();
+    if (started) {
+      setRecordingSeconds(0);
+      setIsRecordingVoice(true);
+    } else {
+      showAlert('Microphone Access', 'Allow microphone access to record voice notes.');
+    }
+  };
+
+  const handleCancelVoiceNote = () => {
+    cancelVoiceNoteRecording();
+    setIsRecordingVoice(false);
+    setRecordingSeconds(0);
+  };
+
+  const handleSendVoiceNote = async () => {
+    if (!currentUserId || !isValidUuid(currentUserId)) return;
+    const secs = recordingSeconds;
+    setIsRecordingVoice(false);
+    setRecordingSeconds(0);
+    setIsUploadingAttachment(true);
+    try {
+      const audioUrl = await stopAndUploadVoiceNote(currentUserId);
+      if (!audioUrl) {
+        showAlert('Voice Note Error', 'Could not upload voice note.');
+        return;
+      }
+      const mm = Math.floor(secs / 60);
+      const ss = secs % 60;
+      const durationLabel = `${mm}:${ss < 10 ? '0' : ''}${ss}`;
+      await deliverMessage(`🎤 Voice message (${durationLabel})`, audioUrl);
+    } finally {
+      setIsUploadingAttachment(false);
+    }
+  };
+
+  const handleOpenForwardModal = async (msg: FormattedMessage) => {
+    setSelectedMessage(null);
+    setForwardingMessage(msg);
+    setLoadingForwardUsers(true);
+    try {
+      const users = await fetchRegisteredProfiles(currentUserId);
+      setForwardUsers(users);
+    } finally {
+      setLoadingForwardUsers(false);
+    }
+  };
+
+  const handleForwardToUser = async (targetUser: ProfileRow) => {
+    if (!forwardingMessage || !currentUserId) return;
+    const msgToForward = forwardingMessage;
+    setForwardingMessage(null);
+    const forwardedContent = msgToForward.text.startsWith('↪ Forwarded:')
+      ? msgToForward.text
+      : `↪ Forwarded:\n${msgToForward.text}`;
+    const sent = await sendChatMessage({
+      recipientId: targetUser.id,
+      senderId: currentUserId,
+      content: forwardedContent,
+      mediaUrl: msgToForward.mediaUrl || undefined,
+    });
+    if (sent) {
+      showAlert('Forwarded', `Message forwarded to ${targetUser.name || 'user'}.`);
+    } else {
+      showAlert('Forward Failed', 'Could not forward message.');
+    }
   };
 
   const handleAttachPhoto = async () => {
@@ -733,6 +862,23 @@ export default function ChatRoomScreen() {
             <Pressable
               style={({ pressed }) => [
                 styles.iconButton,
+                { backgroundColor: showInChatSearch ? 'rgba(99, 102, 241, 0.2)' : colors.circleBtnBg },
+                pressed && styles.iconButtonPressed,
+              ]}
+              onPress={() => {
+                setShowInChatSearch((prev) => !prev);
+                if (showInChatSearch) setInChatSearchQuery('');
+              }}
+              accessibilityLabel="Search in chat">
+              <Ionicons
+                name="search-outline"
+                size={19}
+                color={showInChatSearch ? '#6366F1' : colors.text}
+              />
+            </Pressable>
+            <Pressable
+              style={({ pressed }) => [
+                styles.iconButton,
                 { backgroundColor: colors.circleBtnBg },
                 pressed && styles.iconButtonPressed,
               ]}
@@ -752,6 +898,42 @@ export default function ChatRoomScreen() {
             </Pressable>
           </View>
         </View>
+
+        {/* In-Chat Search Bar */}
+        {showInChatSearch && (
+          <View
+            style={[
+              styles.inChatSearchBar,
+              { backgroundColor: colors.card, borderBottomColor: colors.cardBorder },
+            ]}>
+            <Ionicons name="search" size={16} color={colors.textSecondary} />
+            <TextInput
+              style={[styles.inChatSearchInput, { color: colors.text }]}
+              placeholder="Search messages in this chat..."
+              placeholderTextColor={colors.textSecondary}
+              value={inChatSearchQuery}
+              onChangeText={setInChatSearchQuery}
+              autoFocus
+            />
+            {inChatSearchQuery.trim().length > 0 && (
+              <Text style={{ fontSize: 12, color: colors.textSecondary, marginRight: 6 }}>
+                {
+                  messages.filter((m) =>
+                    m.text.toLowerCase().includes(inChatSearchQuery.trim().toLowerCase())
+                  ).length
+                }{' '}
+                matches
+              </Text>
+            )}
+            <Pressable
+              onPress={() => {
+                setShowInChatSearch(false);
+                setInChatSearchQuery('');
+              }}>
+              <Ionicons name="close-circle" size={18} color={colors.textSecondary} />
+            </Pressable>
+          </View>
+        )}
 
         {/* Full-page Messages Area */}
         <ScrollView
@@ -799,6 +981,10 @@ export default function ChatRoomScreen() {
               index === 0 || !isSameDay(messages[index - 1].createdAt, item.createdAt);
             const dateSeparatorText = formatChatDateSeparator(item.createdAt);
             const jumboEmoji = !item.mediaUrl && isJumboEmojiOnly(item.text);
+            const isSearchMatch =
+              inChatSearchQuery.trim().length > 0 &&
+              item.text.toLowerCase().includes(inChatSearchQuery.trim().toLowerCase());
+            const isAudioMsg = isAudioMediaUrl(item.mediaUrl);
             const msgReactions = reactions[item.id] || {};
             const reactionEntries = Object.entries(msgReactions).filter(([, users]) => users.length > 0);
 
@@ -864,8 +1050,11 @@ export default function ChatRoomScreen() {
                                 },
                               ]),
                         item.failed && styles.failedBubble,
+                        isSearchMatch && styles.searchMatchBubble,
                       ]}>
-                      {item.mediaUrl ? (
+                      {item.mediaUrl && isAudioMsg ? (
+                        <AudioMessageBubble uri={item.mediaUrl} isMe={isMe} label={item.text} />
+                      ) : item.mediaUrl ? (
                         <Pressable
                           onPress={() => setViewingImageUrl(item.mediaUrl || null)}
                           style={styles.mediaWrapper}>
@@ -877,7 +1066,7 @@ export default function ChatRoomScreen() {
                         </Pressable>
                       ) : null}
 
-                      {(!item.mediaUrl || (item.text && item.text !== '📷 Photo')) && (
+                      {(!item.mediaUrl || (!isAudioMsg && item.text && item.text !== '📷 Photo')) && (
                         <Text
                           style={[
                             jumboEmoji ? styles.jumboEmojiText : styles.bubbleText,
@@ -903,7 +1092,9 @@ export default function ChatRoomScreen() {
                               ? [styles.timeTextMe, { color: 'rgba(255, 255, 255, 0.75)' }]
                               : { color: colors.textSecondary },
                           ]}>
-                          {item.failed ? 'Failed • Tap to retry' : item.time}
+                          {item.failed
+                            ? 'Failed • Tap to retry'
+                            : `${editedIds[item.id] ? 'edited • ' : ''}${item.time}`}
                         </Text>
                         {isMe && !item.failed && (
                           <Ionicons
@@ -968,102 +1159,140 @@ export default function ChatRoomScreen() {
           })}
         </ScrollView>
 
-        {/* Reply Preview Bar */}
-        {replyingTo && (
+        {/* Reply or Edit Preview Bar */}
+        {(replyingTo || editingMessage) && (
           <View
             style={[
               styles.replyBar,
               { backgroundColor: colors.card, borderTopColor: colors.cardBorder },
             ]}>
-            <View style={styles.replyAccent} />
+            <View style={[styles.replyAccent, editingMessage && { backgroundColor: '#F59E0B' }]} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.replyLabel}>
-                Replying to {replyingTo.sender === 'me' ? 'yourself' : contactDisplayName}
+              <Text style={[styles.replyLabel, editingMessage && { color: '#F59E0B' }]}>
+                {editingMessage
+                  ? 'Editing message'
+                  : `Replying to ${replyingTo?.sender === 'me' ? 'yourself' : contactDisplayName}`}
               </Text>
               <Text style={[styles.replySnippet, { color: colors.textSecondary }]} numberOfLines={1}>
-                {replyingTo.text}
+                {editingMessage ? editingMessage.text : replyingTo?.text}
               </Text>
             </View>
-            <Pressable onPress={() => setReplyingTo(null)} hitSlop={8}>
+            <Pressable
+              onPress={() => {
+                setReplyingTo(null);
+                if (editingMessage) {
+                  setEditingMessage(null);
+                  setInputText('');
+                }
+              }}
+              hitSlop={8}>
               <Ionicons name="close" size={18} color={colors.textSecondary} />
             </Pressable>
           </View>
         )}
 
-        {/* Bottom Chat Input Bar */}
-        <View
-          style={[
-            styles.inputBar,
-            {
-              backgroundColor: colors.card,
-              borderTopColor: colors.cardBorder,
-              paddingBottom: showEmojiPicker ? 10 : Math.max(insets.bottom + 10, 16),
-            },
-          ]}>
-          <Pressable
-            style={styles.attachButton}
-            onPress={handleAttachPhoto}
-            disabled={isUploadingAttachment}
-            accessibilityLabel="Attach photo">
-            {isUploadingAttachment ? (
-              <ActivityIndicator size="small" color={colors.pillBtnBg} />
-            ) : (
-              <Ionicons name="add-circle-outline" size={26} color={colors.textSecondary} />
-            )}
-          </Pressable>
-
-          <Pressable
-            style={styles.attachButton}
-            onPress={handleToggleEmojiPicker}
-            accessibilityLabel={showEmojiPicker ? 'Show keyboard' : 'Open emoji picker'}>
-            <Ionicons
-              name={showEmojiPicker ? 'keypad-outline' : 'happy-outline'}
-              size={24}
-              color={showEmojiPicker ? '#6366F1' : colors.textSecondary}
-            />
-          </Pressable>
-
-          <TextInput
-            ref={inputRef}
+        {/* Bottom Chat Input Bar / Voice Recording Bar */}
+        {isRecordingVoice ? (
+          <View
             style={[
-              styles.textInput,
+              styles.inputBar,
               {
-                backgroundColor: colors.inputBg,
-                color: colors.text,
+                backgroundColor: colors.card,
+                borderTopColor: colors.cardBorder,
+                paddingBottom: Math.max(insets.bottom + 10, 16),
+                alignItems: 'center',
               },
-            ]}
-            placeholder="Type a message..."
-            placeholderTextColor={colors.textSecondary}
-            value={inputText}
-            onChangeText={handleInputChange}
-            multiline
-            maxLength={4000}
-            onFocus={() => {
-              setShowEmojiPicker(false);
-              setTimeout(() => {
-                scrollViewRef.current?.scrollToEnd({ animated: true });
-              }, 120);
-            }}
-            onSubmitEditing={Platform.OS === 'web' ? handleSend : undefined}
-            returnKeyType="send"
-          />
-
-          <Pressable
+            ]}>
+            <Pressable onPress={handleCancelVoiceNote} style={styles.attachButton}>
+              <Ionicons name="trash-outline" size={22} color="#EF4444" />
+            </Pressable>
+            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: '#EF4444' }} />
+              <Text style={{ color: colors.text, fontWeight: '600', fontSize: 14 }}>
+                Recording voice note... {Math.floor(recordingSeconds / 60)}:
+                {recordingSeconds % 60 < 10 ? `0${recordingSeconds % 60}` : recordingSeconds % 60}
+              </Text>
+            </View>
+            <Pressable
+              style={[styles.sendButton, { backgroundColor: colors.pillBtnBg }]}
+              onPress={() => void handleSendVoiceNote()}>
+              <Ionicons name="send" size={17} color={colors.pillBtnText} />
+            </Pressable>
+          </View>
+        ) : (
+          <View
             style={[
-              styles.sendButton,
-              inputText.trim()
-                ? [styles.sendButtonActive, { backgroundColor: colors.pillBtnBg }]
-                : [styles.sendButtonDisabled, { backgroundColor: colors.inputBg }],
-            ]}
-            onPress={handleSend}
-            disabled={!inputText.trim()}>
-            <Ionicons
-              name="send"
-              size={17}
-              color={inputText.trim() ? colors.pillBtnText : colors.textSecondary}
+              styles.inputBar,
+              {
+                backgroundColor: colors.card,
+                borderTopColor: colors.cardBorder,
+                paddingBottom: showEmojiPicker ? 10 : Math.max(insets.bottom + 10, 16),
+              },
+            ]}>
+            <Pressable
+              style={styles.attachButton}
+              onPress={handleAttachPhoto}
+              disabled={isUploadingAttachment}
+              accessibilityLabel="Attach photo">
+              {isUploadingAttachment ? (
+                <ActivityIndicator size="small" color={colors.pillBtnBg} />
+              ) : (
+                <Ionicons name="add-circle-outline" size={26} color={colors.textSecondary} />
+              )}
+            </Pressable>
+
+            <Pressable
+              style={styles.attachButton}
+              onPress={handleToggleEmojiPicker}
+              accessibilityLabel={showEmojiPicker ? 'Show keyboard' : 'Open emoji picker'}>
+              <Ionicons
+                name={showEmojiPicker ? 'keypad-outline' : 'happy-outline'}
+                size={24}
+                color={showEmojiPicker ? '#6366F1' : colors.textSecondary}
+              />
+            </Pressable>
+
+            <TextInput
+              ref={inputRef}
+              style={[
+                styles.textInput,
+                {
+                  backgroundColor: colors.inputBg,
+                  color: colors.text,
+                },
+              ]}
+              placeholder="Type a message..."
+              placeholderTextColor={colors.textSecondary}
+              value={inputText}
+              onChangeText={handleInputChange}
+              multiline
+              maxLength={4000}
+              onFocus={() => {
+                setShowEmojiPicker(false);
+                setTimeout(() => {
+                  scrollViewRef.current?.scrollToEnd({ animated: true });
+                }, 120);
+              }}
+              onSubmitEditing={Platform.OS === 'web' ? handleSend : undefined}
+              returnKeyType="send"
             />
-          </Pressable>
-        </View>
+
+            {inputText.trim() ? (
+              <Pressable
+                style={[styles.sendButton, styles.sendButtonActive, { backgroundColor: colors.pillBtnBg }]}
+                onPress={handleSend}>
+                <Ionicons name={editingMessage ? 'checkmark' : 'send'} size={17} color={colors.pillBtnText} />
+              </Pressable>
+            ) : (
+              <Pressable
+                style={[styles.sendButton, { backgroundColor: colors.inputBg }]}
+                onPress={() => void handleStartVoiceNote()}
+                accessibilityLabel="Record voice note">
+                <Ionicons name="mic-outline" size={20} color={colors.text} />
+              </Pressable>
+            )}
+          </View>
+        )}
 
         {/* Categorized Emoji Picker */}
         <EmojiPicker
@@ -1104,6 +1333,7 @@ export default function ChatRoomScreen() {
               <Pressable
                 style={styles.sheetOption}
                 onPress={() => {
+                  setEditingMessage(null);
                   setReplyingTo(selectedMessage);
                   setSelectedMessage(null);
                   inputRef.current?.focus();
@@ -1111,6 +1341,29 @@ export default function ChatRoomScreen() {
                 <Ionicons name="arrow-undo-outline" size={20} color={colors.text} />
                 <Text style={[styles.sheetOptionText, { color: colors.text }]}>Reply</Text>
               </Pressable>
+
+              <Pressable
+                style={styles.sheetOption}
+                onPress={() => void handleOpenForwardModal(selectedMessage)}>
+                <Ionicons name="arrow-redo-outline" size={20} color={colors.text} />
+                <Text style={[styles.sheetOptionText, { color: colors.text }]}>Forward</Text>
+              </Pressable>
+
+              {(selectedMessage.senderId === currentUserId || selectedMessage.sender === 'me') &&
+                !selectedMessage.mediaUrl && (
+                  <Pressable
+                    style={styles.sheetOption}
+                    onPress={() => {
+                      setReplyingTo(null);
+                      setEditingMessage(selectedMessage);
+                      setInputText(selectedMessage.text);
+                      setSelectedMessage(null);
+                      inputRef.current?.focus();
+                    }}>
+                    <Ionicons name="create-outline" size={20} color={colors.text} />
+                    <Text style={[styles.sheetOptionText, { color: colors.text }]}>Edit Message</Text>
+                  </Pressable>
+                )}
 
               <Pressable
                 style={styles.sheetOption}
@@ -1129,6 +1382,48 @@ export default function ChatRoomScreen() {
               )}
             </View>
           )}
+        </Pressable>
+      </Modal>
+
+      {/* Forward Message Contact Picker Modal */}
+      <Modal
+        visible={Boolean(forwardingMessage)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setForwardingMessage(null)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setForwardingMessage(null)}>
+          <View
+            style={[
+              styles.actionSheetCard,
+              { backgroundColor: colors.card, borderColor: colors.cardBorder, maxHeight: '70%' },
+            ]}>
+            <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text, padding: 10 }}>
+              Forward to...
+            </Text>
+            {loadingForwardUsers ? (
+              <ActivityIndicator size="small" color={colors.pillBtnBg} style={{ marginVertical: 20 }} />
+            ) : (
+              <ScrollView style={{ maxHeight: 320 }}>
+                {forwardUsers.map((u) => (
+                  <Pressable
+                    key={u.id}
+                    style={styles.sheetOption}
+                    onPress={() => void handleForwardToUser(u)}>
+                    <Ionicons name="person-circle-outline" size={26} color={colors.textSecondary} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.sheetOptionText, { color: colors.text }]}>
+                        {u.name || 'Saylo User'}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                        {u.handle || '@user'}
+                      </Text>
+                    </View>
+                    <Ionicons name="send-outline" size={16} color={colors.pillBtnBg} />
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
+          </View>
         </Pressable>
       </Modal>
 
@@ -1375,6 +1670,23 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#EF4444',
     opacity: 0.85,
+  },
+  searchMatchBubble: {
+    borderWidth: 2,
+    borderColor: '#F59E0B',
+  },
+  inChatSearchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  inChatSearchInput: {
+    flex: 1,
+    fontSize: 14,
+    paddingVertical: 4,
   },
   mediaWrapper: {
     borderRadius: 12,

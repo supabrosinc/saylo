@@ -639,6 +639,102 @@ export function subscribeToChatMessages(
 }
 
 /**
+ * Update (edit) a chat message sent by the current user
+ */
+export async function updateChatMessage(
+  messageId: string,
+  senderId: string,
+  newContent: string
+): Promise<boolean> {
+  if (!isSupabaseConfigured || !isValidUuid(messageId) || !isValidUuid(senderId)) {
+    return false;
+  }
+  const trimmed = newContent.trim();
+  if (!trimmed) return false;
+  try {
+    const { error } = await supabase
+      .from('messages')
+      .update({ content: trimmed })
+      .eq('id', messageId)
+      .eq('sender_id', senderId);
+    if (error) {
+      console.warn('Error updating message:', error.message || error);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('Error in updateChatMessage:', err);
+    return false;
+  }
+}
+
+export interface CallHistoryItem {
+  id: string;
+  callType: 'audio' | 'video';
+  status: string;
+  direction: 'outgoing' | 'incoming';
+  durationSeconds: number;
+  createdAt: string;
+  peerId: string;
+  peerName: string;
+  peerHandle?: string | null;
+  peerAvatarUrl?: string | null;
+}
+
+/**
+ * Fetch recent voice & video call history for the current user from the `calls` table
+ */
+export async function fetchCallHistory(currentUserId: string): Promise<CallHistoryItem[]> {
+  if (!isSupabaseConfigured || !isValidUuid(currentUserId)) return [];
+  try {
+    const { data: rows, error } = await (supabase as any)
+      .from('calls')
+      .select('*')
+      .or(`caller_id.eq.${currentUserId},callee_id.eq.${currentUserId}`)
+      .order('created_at', { ascending: false })
+      .limit(40);
+
+    if (error || !Array.isArray(rows) || rows.length === 0) {
+      return [];
+    }
+
+    const peerIds = Array.from(
+      new Set(
+        rows.map((r: any) => (r.caller_id === currentUserId ? r.callee_id : r.caller_id)).filter(Boolean)
+      )
+    );
+
+    const { data: profiles } = await supabase
+      .from('profiles')
+      .select('id, name, handle, avatar_url')
+      .in('id', peerIds as string[]);
+
+    const profileMap = new Map((profiles || []).map((p) => [p.id, p]));
+
+    return rows.map((r: any) => {
+      const isOutgoing = r.caller_id === currentUserId;
+      const peerId = isOutgoing ? r.callee_id : r.caller_id;
+      const p = profileMap.get(peerId);
+      return {
+        id: r.id,
+        callType: r.call_type === 'video' ? 'video' : 'audio',
+        status: r.status || 'ended',
+        direction: isOutgoing ? 'outgoing' : 'incoming',
+        durationSeconds: Number(r.duration_seconds || 0),
+        createdAt: r.created_at || new Date().toISOString(),
+        peerId,
+        peerName: p?.name || 'Saylo User',
+        peerHandle: p?.handle || null,
+        peerAvatarUrl: p?.avatar_url || null,
+      };
+    });
+  } catch (err) {
+    console.warn('Error fetching call history:', err);
+    return [];
+  }
+}
+
+/**
  * Delete a chat message sent by the current user
  */
 export async function deleteChatMessage(messageId: string, senderId: string): Promise<boolean> {

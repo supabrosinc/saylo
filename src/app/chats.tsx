@@ -34,8 +34,10 @@ import { useAuth } from '@/context/auth-context';
 import { Typography } from '@/constants/theme';
 import {
   fetchRegisteredProfiles,
+  fetchCallHistory,
   getOrCreateDirectChat,
   createGroupChat,
+  toggleFavoriteContact,
   subscribeToStories,
   subscribeToMessages,
   sendChatMessage,
@@ -46,7 +48,9 @@ import {
   markMessagesAsReadForContact,
   markAllMessagesAsRead,
   FormattedChat,
+  CallHistoryItem,
 } from '@/services/supabase-service';
+import { useCall } from '@/context/call-context';
 import { showAlert } from '@/utils/clipboard';
 import {
   getConversationsWithCache,
@@ -116,6 +120,7 @@ export default function ChatsScreen() {
   const insets = useSafeAreaInsets();
   const { isDark, colors } = useAppTheme();
   const { user, profile } = useAuth();
+  const { startVoiceCall, startVideoCall } = useCall();
   const currentUserId = user?.id || profile?.id;
 
   const [chats, setChats] = useState<ChatItemData[]>(() => {
@@ -182,12 +187,16 @@ export default function ChatsScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [startingChatUserId, setStartingChatUserId] = useState<string | null>(null);
 
-  // Chat list search & Community/Group modal state
+  // Chat list search, Community/Group modal, Call History & Long-press menu
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [communityModalVisible, setCommunityModalVisible] = useState(false);
   const [communityName, setCommunityName] = useState('');
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [isCreatingCommunity, setIsCreatingCommunity] = useState(false);
+  const [callHistoryModalVisible, setCallHistoryModalVisible] = useState(false);
+  const [callHistory, setCallHistory] = useState<CallHistoryItem[]>([]);
+  const [loadingCallHistory, setLoadingCallHistory] = useState(false);
+  const [longPressedChat, setLongPressedChat] = useState<ChatItemData | null>(null);
 
   const initialLoadedRef = useRef(false);
   const recentlyReadChatIdsRef = useRef<Set<string>>(new Set());
@@ -510,6 +519,29 @@ export default function ChatsScreen() {
     } finally {
       setIsCreatingCommunity(false);
     }
+  };
+
+  const handleOpenCallHistory = async () => {
+    setCallHistoryModalVisible(true);
+    if (!currentUserId) return;
+    setLoadingCallHistory(true);
+    try {
+      const list = await fetchCallHistory(currentUserId);
+      setCallHistory(list);
+    } finally {
+      setLoadingCallHistory(false);
+    }
+  };
+
+  const handleToggleFavoriteChat = async (chat: ChatItemData) => {
+    setLongPressedChat(null);
+    if (!currentUserId) return;
+    const nextFav = !chat.isFavorite;
+    setChats((prev) =>
+      prev.map((c) => (c.id === chat.id ? { ...c, isFavorite: nextFav } : c))
+    );
+    await toggleFavoriteContact(currentUserId, chat.id, nextFav);
+    loadRealData(true);
   };
 
   const filteredChats = chats.filter((c) => {
@@ -862,16 +894,28 @@ export default function ChatsScreen() {
         {/* Chats Section Header */}
         <View style={styles.chatsHeaderRow}>
           <Text style={[styles.chatsSectionTitle, { color: colors.text }]}>Chats</Text>
-          <Pressable
-            style={styles.moreButton}
-            onPress={handleMoreOptions}
-            accessibilityLabel="More chat options">
-            <Ionicons
-              name="ellipsis-horizontal"
-              size={20}
-              color={colors.textSecondary}
-            />
-          </Pressable>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Pressable
+              style={styles.moreButton}
+              onPress={() => void handleOpenCallHistory()}
+              accessibilityLabel="Call history">
+              <Ionicons
+                name="call-outline"
+                size={19}
+                color={colors.textSecondary}
+              />
+            </Pressable>
+            <Pressable
+              style={styles.moreButton}
+              onPress={handleMoreOptions}
+              accessibilityLabel="More chat options">
+              <Ionicons
+                name="ellipsis-horizontal"
+                size={20}
+                color={colors.textSecondary}
+              />
+            </Pressable>
+          </View>
         </View>
 
         {/* Search Chats Bar */}
@@ -967,7 +1011,8 @@ export default function ChatsScreen() {
                   styles.chatRow,
                   pressed && (isDark ? styles.chatRowPressedDark : styles.chatRowPressed),
                 ]}
-                onPress={() => handleOpenChat(chat)}>
+                onPress={() => handleOpenChat(chat)}
+                onLongPress={() => setLongPressedChat(chat)}>
                 {/* Avatar with Story Indicator */}
                 <Pressable
                   onPress={(e) => {
@@ -1491,6 +1536,214 @@ export default function ChatsScreen() {
             </Pressable>
           </View>
         </View>
+      </Modal>
+
+      {/* Call History Modal (Telegram / ICQ style) */}
+      <Modal
+        visible={callHistoryModalVisible}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setCallHistoryModalVisible(false)}>
+        <View style={[styles.newChatModalRoot, { backgroundColor: colors.background }]}>
+          <View
+            style={[
+              styles.newChatModalHeader,
+              {
+                borderBottomColor: colors.cardBorder,
+                paddingTop: Math.max(insets.top + 8, 20),
+              },
+            ]}>
+            <Text style={[styles.newChatModalTitle, { color: colors.text }]}>Recent Calls</Text>
+            <Pressable
+              onPress={() => setCallHistoryModalVisible(false)}
+              style={[styles.modalCloseBtn, { backgroundColor: colors.circleBtnBg }]}
+              accessibilityLabel="Close">
+              <Ionicons name="close" size={20} color={colors.text} />
+            </Pressable>
+          </View>
+
+          {loadingCallHistory ? (
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="small" color={colors.pillBtnBg} />
+            </View>
+          ) : callHistory.length === 0 ? (
+            <View style={styles.emptyContainer}>
+              <Ionicons name="call-outline" size={38} color={colors.textSecondary} style={{ marginBottom: 10 }} />
+              <Text style={[styles.emptyTitle, { color: colors.text }]}>No recent calls</Text>
+              <Text style={[styles.emptySubtitle, { color: colors.textSecondary }]}>
+                Your voice and video call history will appear here.
+              </Text>
+            </View>
+          ) : (
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40 }}>
+              {callHistory.map((item) => {
+                const isMissed = item.status === 'missed' || item.status === 'declined';
+                const mm = Math.floor(item.durationSeconds / 60);
+                const ss = item.durationSeconds % 60;
+                const dur =
+                  item.durationSeconds > 0
+                    ? `${mm}:${ss < 10 ? '0' : ''}${ss}`
+                    : item.status;
+                return (
+                  <View
+                    key={item.id}
+                    style={[styles.userItemRow, { borderBottomColor: colors.cardBorder }]}>
+                    <Ionicons
+                      name={item.direction === 'outgoing' ? 'arrow-up-outline' : 'arrow-down-outline'}
+                      size={18}
+                      color={isMissed ? '#EF4444' : '#10B981'}
+                      style={{ marginRight: 10 }}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.chatName, { color: isMissed ? '#EF4444' : colors.text }]}>
+                        {item.peerName}
+                      </Text>
+                      <Text style={[styles.lastMessageText, { color: colors.textSecondary }]}>
+                        {item.callType === 'video' ? 'Video' : 'Voice'} • {dur}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                      <Pressable
+                        style={[styles.modalCloseBtn, { backgroundColor: colors.circleBtnBg }]}
+                        onPress={() => {
+                          setCallHistoryModalVisible(false);
+                          void startVoiceCall({
+                            id: item.peerId,
+                            name: item.peerName,
+                            handle: item.peerHandle,
+                            avatarUrl: item.peerAvatarUrl,
+                          });
+                        }}>
+                        <Ionicons name="call-outline" size={18} color={colors.text} />
+                      </Pressable>
+                      <Pressable
+                        style={[styles.modalCloseBtn, { backgroundColor: colors.circleBtnBg }]}
+                        onPress={() => {
+                          setCallHistoryModalVisible(false);
+                          void startVideoCall({
+                            id: item.peerId,
+                            name: item.peerName,
+                            handle: item.peerHandle,
+                            avatarUrl: item.peerAvatarUrl,
+                          });
+                        }}>
+                        <Ionicons name="videocam-outline" size={18} color={colors.text} />
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
+          )}
+        </View>
+      </Modal>
+
+      {/* Long-Press Chat Options Modal */}
+      <Modal
+        visible={Boolean(longPressedChat)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setLongPressedChat(null)}>
+        <Pressable
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 24,
+          }}
+          onPress={() => setLongPressedChat(null)}>
+          {longPressedChat && (
+            <View
+              style={{
+                width: '100%',
+                maxWidth: 310,
+                borderRadius: 20,
+                backgroundColor: colors.card,
+                borderWidth: 1,
+                borderColor: colors.cardBorder,
+                padding: 14,
+                gap: 6,
+              }}>
+              <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text, marginBottom: 4 }}>
+                {longPressedChat.name}
+              </Text>
+
+              <Pressable
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 }}
+                onPress={() => void handleToggleFavoriteChat(longPressedChat)}>
+                <Ionicons
+                  name={longPressedChat.isFavorite ? 'star' : 'star-outline'}
+                  size={20}
+                  color="#F59E0B"
+                />
+                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                  {longPressedChat.isFavorite ? 'Unpin Favorite' : 'Pin to Top (Favorite)'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 }}
+                onPress={() => {
+                  const target = longPressedChat;
+                  setLongPressedChat(null);
+                  if (currentUserId) {
+                    setChats((prev) =>
+                      prev.map((c) => (c.id === target.id ? { ...c, unreadCount: undefined } : c))
+                    );
+                    void markMessagesAsReadForContact(target.id, currentUserId, target.chatId);
+                  }
+                }}>
+                <Ionicons name="checkmark-done-outline" size={20} color="#38BDF8" />
+                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                  Mark as Read
+                </Text>
+              </Pressable>
+
+              {!longPressedChat.isGroup && (
+                <>
+                  <Pressable
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 }}
+                    onPress={() => {
+                      const target = longPressedChat;
+                      setLongPressedChat(null);
+                      void startVoiceCall({
+                        id: target.id,
+                        name: target.name,
+                        handle: target.handle,
+                        avatarUrl: target.avatarUrl,
+                      });
+                    }}>
+                    <Ionicons name="call-outline" size={20} color={colors.text} />
+                    <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                      Voice Call
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 }}
+                    onPress={() => {
+                      const target = longPressedChat;
+                      setLongPressedChat(null);
+                      void startVideoCall({
+                        id: target.id,
+                        name: target.name,
+                        handle: target.handle,
+                        avatarUrl: target.avatarUrl,
+                      });
+                    }}>
+                    <Ionicons name="videocam-outline" size={20} color={colors.text} />
+                    <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                      Video Call
+                    </Text>
+                  </Pressable>
+                </>
+              )}
+            </View>
+          )}
+        </Pressable>
       </Modal>
     </View>
   );

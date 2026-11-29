@@ -75,10 +75,31 @@ serve(async (req) => {
   try {
     const body = await req.json().catch(() => ({}));
     const email = normalizeEmail(body?.email);
-    const otp = `${Math.floor(Math.random() * 1_000_000)}`.padStart(6, '0');
     const expiryMinutes = Math.max(3, Number(env('EMAIL_OTP_EXPIRY_MINUTES') || 10));
-    const expiresAt = new Date(Date.now() + expiryMinutes * 60_000).toISOString();
     const supabase = adminClient();
+
+    // Rate-limit / cooldown: prevent OTP bombing & attempt-counter resets within 45 seconds
+    const { data: existingOtp } = await supabase
+      .from('email_verification_otps')
+      .select('expires_at')
+      .eq('email', email)
+      .maybeSingle();
+
+    if (existingOtp?.expires_at) {
+      const createdAtMs = new Date(existingOtp.expires_at).getTime() - expiryMinutes * 60_000;
+      if (Date.now() - createdAtMs < 45_000) {
+        return json(
+          { ok: false, error: { message: 'Please wait 45 seconds before requesting another verification code.' } },
+          429
+        );
+      }
+    }
+
+    // Cryptographically secure 6-digit OTP
+    const randBuf = new Uint32Array(1);
+    crypto.getRandomValues(randBuf);
+    const otp = `${randBuf[0] % 1_000_000}`.padStart(6, '0');
+    const expiresAt = new Date(Date.now() + expiryMinutes * 60_000).toISOString();
 
     await supabase.from('email_verification_otps').delete().eq('email', email);
     const { error: insertError } = await supabase.from('email_verification_otps').insert({

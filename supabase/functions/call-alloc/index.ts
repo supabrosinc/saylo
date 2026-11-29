@@ -51,9 +51,10 @@ serve(async (req: Request) => {
 
     const body: CallAllocPayload = await req.json();
     const { calleeId, callType = 'audio' } = body;
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-    if (!calleeId || calleeId === user.id) {
-      return new Response(JSON.stringify({ error: 'Valid calleeId is required' }), {
+    if (!calleeId || !uuidRegex.test(calleeId) || calleeId === user.id) {
+      return new Response(JSON.stringify({ error: 'Valid UUID calleeId is required' }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });

@@ -40,6 +40,15 @@ async function createSession(email: string, admin: ReturnType<typeof adminClient
   return { userId, accessToken: data.session.access_token, refreshToken: data.session.refresh_token };
 }
 
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return json({ ok: false, error: { message: 'Method not allowed.' } }, 405);
@@ -52,16 +61,19 @@ serve(async (req) => {
     const { data, error } = await admin.from('email_verification_otps').select('email, otp_code, expires_at, verified, attempts').eq('email', email).maybeSingle();
     if (error) throw new Error(error.message);
     if (!data) throw new Error('No verification code was found. Request a new OTP.');
-    if (new Date(data.expires_at).getTime() <= Date.now()) throw new Error('This verification code has expired.');
+    if (data.verified) throw new Error('This verification code has already been used. Request a new OTP.');
+    if (new Date(data.expires_at).getTime() <= Date.now()) {
+      await admin.from('email_verification_otps').delete().eq('email', email);
+      throw new Error('This verification code has expired.');
+    }
     if ((data.attempts || 0) >= 5) throw new Error('Too many invalid attempts. Request a new OTP.');
-    if (!data.verified && data.otp_code !== otp) {
+    if (!timingSafeEqual(String(data.otp_code || ''), otp)) {
       await admin.from('email_verification_otps').update({ attempts: (data.attempts || 0) + 1 }).eq('email', email);
       throw new Error('Invalid verification code.');
     }
-    if (!data.verified) {
-      const { error: updateError } = await admin.from('email_verification_otps').update({ verified: true }).eq('email', email);
-      if (updateError) throw new Error(updateError.message);
-    }
+    // Single-use OTP: delete immediately upon verification to prevent replay attacks
+    const { error: deleteError } = await admin.from('email_verification_otps').delete().eq('email', email);
+    if (deleteError) throw new Error(deleteError.message);
     return json({ ok: true, data: { verified: true, email, session: await createSession(email, admin) } });
   } catch (error) {
     return json({ ok: false, error: { message: error instanceof Error ? error.message : 'Verification failed.' } }, 400);

@@ -138,12 +138,29 @@ serve(async (req: Request) => {
       if (data.status && data.data) {
         const isPaid = data.data.status === 'success';
         const amountInNaira = data.data.amount ? data.data.amount / 100 : undefined;
+        let creditedBalance: number | undefined;
+
+        // VAPT-01: Credit wallet exclusively server-side with idempotent reference check
+        if (isPaid && amountInNaira && amountInNaira > 0) {
+          const ref = data.data.reference || body.reference;
+          const shortRef = ref.length > 8 ? ref.slice(-8) : ref;
+          const { data: creditRes } = await supabaseAdmin.rpc('credit_wallet_verified', {
+            p_user_id: user.id,
+            p_amount: amountInNaira,
+            p_reference: ref,
+            p_description: `Paystack Deposit (${shortRef})`,
+          });
+          if (creditRes?.new_balance !== undefined) {
+            creditedBalance = Number(creditRes.new_balance);
+          }
+        }
 
         return new Response(
           JSON.stringify({
             success: true,
             paid: isPaid,
             amountInNaira,
+            newBalance: creditedBalance,
             status: data.data.status,
             gatewayResponse: data.data.gateway_response,
             paidAt: data.data.paid_at,

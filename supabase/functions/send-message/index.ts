@@ -101,6 +101,21 @@ serve(async (req: Request) => {
       });
     }
 
+    // VAPT-02: Verify sender is a member of chatId before inserting with service_role
+    const { data: membership } = await supabaseClient
+      .from('chat_members')
+      .select('chat_id')
+      .eq('chat_id', chatId)
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (!membership) {
+      return new Response(JSON.stringify({ error: 'Forbidden: you are not a member of this chat' }), {
+        status: 403,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     // Insert the new message
     const { data: message, error: messageError } = await supabaseClient
       .from('messages')

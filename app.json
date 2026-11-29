@@ -8,6 +8,8 @@
     "scheme": "saylo",
     "userInterfaceStyle": "automatic",
     "ios": {
+      "bundleIdentifier": "com.teamovomonie.saylo",
+      "buildNumber": "1",
       "icon": "./assets/images/icon.png",
       "infoPlist": {
         "NSCameraUsageDescription": "Saylo uses your camera for video calls, stories, and QR code scanning.",
@@ -28,6 +30,7 @@
       "predictiveBackGestureEnabled": false,
       "softwareKeyboardLayoutMode": "resize",
       "package": "com.teamovomonie.saylo",
+      "versionCode": 1,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",

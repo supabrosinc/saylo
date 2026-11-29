@@ -15,6 +15,7 @@ import { AppThemeProvider, useAppTheme } from '@/context/theme-context';
 import { AuthProvider, useAuth } from '@/context/auth-context';
 import { CallProvider } from '@/context/call-context';
 import { VoiceCallOverlay } from '@/components/voice-call-modal';
+import { AppErrorBoundary } from '@/components/error-boundary';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -80,13 +81,15 @@ export default function RootLayout() {
   }
 
   return (
-    <AppThemeProvider>
-      <AuthProvider>
-        <CallProvider>
-          <RootNavigator />
-        </CallProvider>
-      </AuthProvider>
-    </AppThemeProvider>
+    <AppErrorBoundary>
+      <AppThemeProvider>
+        <AuthProvider>
+          <CallProvider>
+            <RootNavigator />
+          </CallProvider>
+        </AuthProvider>
+      </AppThemeProvider>
+    </AppErrorBoundary>
   );
 }
 

@@ -11,6 +11,7 @@ import {
   KeyboardAvoidingView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { showAlert } from '@/utils/clipboard';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -66,7 +67,7 @@ export function CreateStoryModal({
 
   const handleShare = () => {
     if (!caption.trim() && isGradient) {
-      alert('Please type a message or quote for your story.');
+      showAlert('Caption Required', 'Please type a message or quote for your story.');
       return;
     }
     onPublish(caption.trim(), isGradient ? currentGradient : undefined);

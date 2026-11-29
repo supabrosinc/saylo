@@ -88,26 +88,27 @@ function DobCalendar({
   onClose: () => void;
   onSelect: (value: string) => void;
 }) {
-  const today = new Date();
-  const [monthDate, setMonthDate] = useState(new Date(today.getFullYear() - 18, today.getMonth(), 1));
+  const [today] = useState(() => new Date());
+  const [monthDate, setMonthDate] = useState(() => {
+    const selected = dateFromIso(value);
+    return selected
+      ? new Date(selected.getFullYear(), selected.getMonth(), 1)
+      : new Date(today.getFullYear() - 18, today.getMonth(), 1);
+  });
   const [draft, setDraft] = useState(value);
   const [showYearPicker, setShowYearPicker] = useState(false);
-  const overlayAnim = useRef(new Animated.Value(0)).current;
-  const cardAnim = useRef(new Animated.Value(0)).current;
+  const [overlayAnim] = useState(() => new Animated.Value(0));
+  const [cardAnim] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
     if (!visible) return;
-    const selected = dateFromIso(value);
-    setDraft(value);
-    setShowYearPicker(false);
-    setMonthDate(selected ? new Date(selected.getFullYear(), selected.getMonth(), 1) : new Date(today.getFullYear() - 18, today.getMonth(), 1));
     overlayAnim.setValue(0);
     cardAnim.setValue(0);
     Animated.parallel([
       Animated.timing(overlayAnim, { toValue: 1, duration: 220, useNativeDriver: true }),
       Animated.spring(cardAnim, { toValue: 1, tension: 70, friction: 9, useNativeDriver: true }),
     ]).start();
-  }, [visible, value]);
+  }, [visible, overlayAnim, cardAnim]);
 
   const firstDay = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1).getDay();
   const daysInMonth = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 0).getDate();
@@ -235,15 +236,15 @@ export default function AuthScreen() {
   const [loading, setLoading] = useState(false);
   const [socialLoading, setSocialLoading] = useState<'apple' | 'google' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [, setSuccessMessage] = useState<string | null>(null);
   const [isVerified, setIsVerified] = useState(false);
 
   const scrollViewRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const otpInputRef = useRef<React.ElementRef<typeof TextInput>>(null);
 
   // Animations
-  const shakeAnim = useRef(new Animated.Value(0)).current;
-  const successScaleAnim = useRef(new Animated.Value(0)).current;
+  const [shakeAnim] = useState(() => new Animated.Value(0));
+  const [successScaleAnim] = useState(() => new Animated.Value(0));
 
   const triggerShake = () => {
     Animated.sequence([
@@ -419,10 +420,6 @@ export default function AuthScreen() {
     if (cleaned.length === 6) {
       executeVerification(cleaned);
     }
-  };
-
-  const handleVerifyOtp = async () => {
-    executeVerification(otpCode);
   };
 
   const handleResendOtp = async () => {

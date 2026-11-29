@@ -56,7 +56,7 @@ import {
   QuickContact,
 } from '@/services/wallet-cache-service';
 import { formatChatListTime } from '@/utils/date-utils';
-import { copyToClipboard } from '@/utils/clipboard';
+import { copyToClipboard, showAlert } from '@/utils/clipboard';
 import { UserBankAccountRow, WalletRow, WalletTransactionRow } from '@/types/database.types';
 
 export default function WalletScreen() {
@@ -962,7 +962,7 @@ export default function WalletScreen() {
         {/* Quick Transfers Section */}
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionTitle, { color: colors.text }]}>Quick Transfers</Text>
-          <Pressable onPress={() => alert('Select any registered contact to transfer')}>
+          <Pressable onPress={() => setFriendPickerVisible(true)}>
             <Text style={[styles.seeMoreLink, { color: colors.textSecondary }]}>See more</Text>
           </Pressable>
         </View>
@@ -1016,7 +1016,15 @@ export default function WalletScreen() {
         {/* Latest Transactions Section */}
         <View style={[styles.sectionHeaderRow, { marginTop: 24 }]}>
           <Text style={[styles.sectionTitle, { color: colors.text }]}>Latest Transactions</Text>
-          <Pressable onPress={() => alert('Full transaction statement')}>
+          <Pressable
+            onPress={() =>
+              showAlert(
+                'Transaction History',
+                transactions.length > 0
+                  ? `Showing ${transactions.length} recent wallet transaction${transactions.length === 1 ? '' : 's'}.`
+                  : 'You have no transactions yet.'
+              )
+            }>
             <Text style={[styles.seeMoreLink, { color: colors.textSecondary }]}>See more</Text>
           </Pressable>
         </View>

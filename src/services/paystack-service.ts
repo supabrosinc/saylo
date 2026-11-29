@@ -1,22 +1,17 @@
 import { Platform } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
+import { supabase } from '@/lib/supabase';
 
-// Paystack API Credentials (Test Mode)
-const rawPubKey =
-  process.env.EXPO_PUBLIC_PAYSTACK_PUBLIC_KEY ||
-  'pk_test_50373bbd6c229103062a5570eaa20fa77426f97b';
-
-const rawSecKey =
-  process.env.EXPO_PUBLIC_PAYSTACK_SECRET_KEY ||
-  'sk_test_611b1471b5121aadf0439a426bfcbc61a73c0a90';
-
-// Auto-correct in case keys are swapped in .env (e.g. sk_ in pubKey or pk_ in secKey)
-export const PAYSTACK_PUBLIC_KEY = rawPubKey.startsWith('sk_') ? rawSecKey : rawPubKey;
-export const PAYSTACK_SECRET_KEY = rawSecKey.startsWith('pk_') ? rawPubKey : rawSecKey;
-
+/**
+ * Client-side Paystack Public Key ONLY.
+ * Secret keys NEVER belong in client code or EXPO_PUBLIC_* variables —
+ * all transaction initialization and verification run server-side via the
+ * `paystack-checkout` Supabase Edge Function.
+ */
+export const PAYSTACK_PUBLIC_KEY = (process.env.EXPO_PUBLIC_PAYSTACK_PUBLIC_KEY || '').trim();
 export const IS_PAYSTACK_TEST_MODE =
-  PAYSTACK_PUBLIC_KEY.startsWith('pk_test_') || PAYSTACK_SECRET_KEY.startsWith('sk_test_');
+  !PAYSTACK_PUBLIC_KEY || PAYSTACK_PUBLIC_KEY.startsWith('pk_test_');
 
 export interface PaystackInitResponse {
   success: boolean;
@@ -49,7 +44,7 @@ export interface PaystackCheckoutOptions {
 }
 
 /**
- * Initialize a Paystack transaction via the REST API
+ * Initialize a Paystack transaction via Saylo's server-side Edge Function.
  */
 export async function initializePaystackTransaction(params: {
   email: string;
@@ -61,53 +56,43 @@ export async function initializePaystackTransaction(params: {
   const reference =
     params.reference ||
     `saylo_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-  const amountInKobo = Math.round(params.amountInNaira * 100);
 
   try {
-    const response = await fetch('https://api.paystack.co/transaction/initialize', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+    const { data, error } = await supabase.functions.invoke('paystack-checkout', {
+      body: {
+        action: 'initialize',
         email: params.email,
-        amount: amountInKobo,
+        amountInNaira: params.amountInNaira,
         reference,
-        currency: 'NGN',
-        callback_url: params.callbackUrl,
-        metadata: {
-          custom_fields: [
-            {
-              display_name: 'App',
-              variable_name: 'app',
-              value: 'Saylo Wallet',
-            },
-            ...(params.metadata?.custom_fields || []),
-          ],
-          ...params.metadata,
-        },
-      }),
+        callbackUrl: params.callbackUrl,
+        metadata: params.metadata,
+      },
     });
 
-    const data = await response.json();
-
-    if (data.status && data.data) {
-      return {
-        success: true,
-        authorizationUrl: data.data.authorization_url,
-        accessCode: data.data.access_code,
-        reference: data.data.reference || reference,
-      };
-    } else {
+    if (error) {
       return {
         success: false,
         reference,
-        error: data.message || 'Failed to initialize Paystack transaction',
+        error: error.message || 'Payment server is unavailable. Deploy `paystack-checkout` Edge Function.',
       };
     }
+
+    if (data?.success && data?.authorizationUrl) {
+      return {
+        success: true,
+        authorizationUrl: data.authorizationUrl,
+        accessCode: data.accessCode,
+        reference: data.reference || reference,
+      };
+    }
+
+    return {
+      success: false,
+      reference,
+      error: data?.error || 'Failed to initialize Paystack transaction',
+    };
   } catch (err: any) {
-    console.warn('Paystack initialize network error:', err);
+    console.warn('Paystack initialize error:', err);
     return {
       success: false,
       reference,
@@ -117,50 +102,51 @@ export async function initializePaystackTransaction(params: {
 }
 
 /**
- * Verify a Paystack transaction by reference
+ * Verify a Paystack transaction server-side by reference.
  */
 export async function verifyPaystackTransaction(
   reference: string
 ): Promise<PaystackVerifyResponse> {
   try {
-    const response = await fetch(
-      `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
-      {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-          'Content-Type': 'application/json',
-        },
-      }
-    );
+    const { data, error } = await supabase.functions.invoke('paystack-checkout', {
+      body: {
+        action: 'verify',
+        reference,
+      },
+    });
 
-    const data = await response.json();
-
-    if (data.status && data.data) {
-      const isPaid = data.data.status === 'success';
-      const amountInNaira = data.data.amount ? data.data.amount / 100 : undefined;
-
-      return {
-        success: true,
-        paid: isPaid,
-        amountInNaira,
-        status: data.data.status,
-        gatewayResponse: data.data.gateway_response,
-        paidAt: data.data.paid_at,
-        channel: data.data.channel,
-        reference: data.data.reference || reference,
-      };
-    } else {
+    if (error) {
       return {
         success: false,
         paid: false,
-        status: 'failed',
+        status: 'error',
         reference,
-        error: data.message || 'Could not verify transaction',
+        error: error.message || 'Could not reach payment verification server',
       };
     }
+
+    if (data?.success) {
+      return {
+        success: true,
+        paid: Boolean(data.paid),
+        amountInNaira: data.amountInNaira,
+        status: data.status || 'unknown',
+        gatewayResponse: data.gatewayResponse,
+        paidAt: data.paidAt,
+        channel: data.channel,
+        reference: data.reference || reference,
+      };
+    }
+
+    return {
+      success: false,
+      paid: false,
+      status: 'failed',
+      reference,
+      error: data?.error || 'Could not verify transaction',
+    };
   } catch (err: any) {
-    console.warn('Paystack verify network error:', err);
+    console.warn('Paystack verify error:', err);
     return {
       success: false,
       paid: false,
@@ -171,9 +157,6 @@ export async function verifyPaystackTransaction(
   }
 }
 
-/**
- * Dynamically load Paystack Inline script on Web
- */
 function loadPaystackInlineScript(): Promise<boolean> {
   if (typeof window === 'undefined') return Promise.resolve(false);
   if ((window as any).PaystackPop) return Promise.resolve(true);
@@ -205,8 +188,7 @@ export async function startPaystackCheckout(
   const reference = `saylo_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const amountInKobo = Math.round(options.amountInNaira * 100);
 
-  // 1. Web Platform: Use Paystack Pop Inline Modal for optimal experience
-  if (Platform.OS === 'web') {
+  if (Platform.OS === 'web' && PAYSTACK_PUBLIC_KEY) {
     const isScriptLoaded = await loadPaystackInlineScript();
 
     if (isScriptLoaded && (window as any).PaystackPop) {
@@ -220,21 +202,12 @@ export async function startPaystackCheckout(
             ref: reference,
             metadata: {
               custom_fields: [
-                {
-                  display_name: 'User ID',
-                  variable_name: 'user_id',
-                  value: options.userId,
-                },
-                {
-                  display_name: 'App',
-                  variable_name: 'app',
-                  value: 'Saylo Wallet',
-                },
+                { display_name: 'User ID', variable_name: 'user_id', value: options.userId },
+                { display_name: 'App', variable_name: 'app', value: 'Saylo Wallet' },
               ],
               ...options.metadata,
             },
             callback: async (response: { reference: string }) => {
-              // Verify on server
               const verifyRes = await verifyPaystackTransaction(response.reference);
               if (verifyRes.paid) {
                 await options.onSuccess({
@@ -255,15 +228,13 @@ export async function startPaystackCheckout(
 
           handler.openIframe();
         } catch (e: any) {
-          console.warn('PaystackPop setup error, falling back to redirect:', e);
-          // Fall back to API flow
+          console.warn('PaystackPop setup error, falling back to server checkout:', e);
           void runApiCheckoutFlow();
         }
       });
     }
   }
 
-  // 2. Mobile or Fallback Web Flow via initialize + WebBrowser / In-App browser
   return runApiCheckoutFlow();
 
   async function runApiCheckoutFlow(): Promise<{ success: boolean; reference?: string; error?: string }> {
@@ -284,13 +255,11 @@ export async function startPaystackCheckout(
     }
 
     try {
-      // Launch hosted Paystack Checkout via WebBrowser
       const browserResult = await WebBrowser.openAuthSessionAsync(
         initRes.authorizationUrl,
         callbackUrl
       );
 
-      // Verify the transaction
       const verifyRes = await verifyPaystackTransaction(initRes.reference);
 
       if (verifyRes.paid) {
@@ -310,7 +279,6 @@ export async function startPaystackCheckout(
       }
     } catch (err: any) {
       console.warn('Error in Paystack checkout session:', err);
-      // Double check verification in case user completed in external browser
       const verifyRes = await verifyPaystackTransaction(initRes.reference);
       if (verifyRes.paid) {
         await options.onSuccess({
